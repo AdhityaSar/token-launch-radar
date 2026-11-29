@@ -121,7 +121,8 @@
     return el('div', 'hdr',
       '<h1>Launch Radar <span class="dot">&middot;</span> DefiLlama snapshot ' + esc(M.as_of) +
       ' <span class="dot">&middot;</span> ' + counts.total + ' protocols <span class="dot">&middot;</span> one model file prices board.json and this page, refit below</h1>' +
-      '<div class="formula">implied value (what the launch is worth if it happens) = TVL &times; fitted multiple, tested held-out &middot; the token odds &mdash; the peers&rsquo; record &mdash; price the chance and every farm verdict</div>');
+      '<div class="formula">implied value (what the launch is worth if it happens) = TVL &times; fitted multiple, tested held-out &middot; the token odds &mdash; the peers&rsquo; record &mdash; price the chance and every farm verdict</div>' +
+      '<div class="formula small">No protocol is named in the code: every value comes from the snapshot&rsquo;s own figures, fitted and tested in this page.</div>');
   }
 
   function statCards(st, countsNow) {
@@ -150,7 +151,7 @@
     card('Terms that survived',
       vKept + ' of ' + vTot + ' value \u00b7 ' + oKept + ' of ' + oTot + ' odds',
       'Kept only if they lower the miss on both blind tests; the rest shown, not used.');
-    card('Worth farming, $' + (st.ticket / 1000) + 'K ticket',
+    card('Worth farming at a $' + st.ticket.toLocaleString('en-US') + ' ticket',
       countsNow.FARM + ' farm \u00b7 ' + countsNow.SELECTIVE + ' marginal \u00b7 ' + countsNow.SKIP + ' skip',
       'Best net/hour $' + countsNow.bestNph.toFixed(1) + ' at this ticket; edge ' + A.activityEdge + '\u00d7 (points programs reward weekly users ~2-3\u00d7 passive).');
     return wrap;
@@ -201,6 +202,51 @@
     return p;
   }
 
+  // ------------------------------------------------------------ fitted chart
+
+  // Inline SVG, no canvas, no network: the 92 clean comps (amber) against the
+  // 198 ranked pre-token protocols (violet) on the fitted curve with its
+  // residual P25-P75 band, both refit in-browser from data.js.
+  function fittedChartSvg() {
+    var W = 640, H = 300, L = 52, R = 10, T = 10, B = 28, ln10 = Math.LN10;
+    var xs = [], ys = [];
+    comps.forEach(function (c) { xs.push(Math.log10(c.tvl)); ys.push(Math.log10(c.mcap)); });
+    rows.forEach(function (r) { xs.push(Math.log10(r.tvl)); ys.push(Math.log10(Math.max(1e4, r.implied))); });
+    var xmin = Math.floor(Math.min.apply(null, xs)), xmax = Math.ceil(Math.max.apply(null, xs));
+    var ymin = Math.floor(Math.min.apply(null, ys)), ymax = Math.ceil(Math.max.apply(null, ys));
+    function px(x) { return L + (x - xmin) / (xmax - xmin) * (W - L - R); }
+    function py(y) { return H - B - (y - ymin) / (ymax - ymin) * (H - T - B); }
+    var a10 = REFIT.intercept / ln10, b10 = REFIT.slope;
+    var res = comps.map(function (c) { return Math.log(c.mcap) - (REFIT.intercept + REFIT.slope * Math.log(c.tvl)); }).sort(function (u, v) { return u - v; });
+    var q = function (f) { return res[Math.floor(f * (res.length - 1))]; };
+    function lab(e) {
+      if (e >= 9) return '$' + Math.pow(10, e - 9) + 'B';
+      if (e >= 6) return '$' + Math.pow(10, e - 6) + 'M';
+      return '$' + Math.pow(10, e - 3) + 'K';
+    }
+    var s = '<svg viewBox="0 0 ' + W + ' ' + H + '" width="' + W + '" height="' + H + '" role="img" aria-label="fitted curve">';
+    s += '<rect x="' + L + '" y="' + T + '" width="' + (W - L - R) + '" height="' + (H - T - B) + '" fill="#0f1725" stroke="#1e2a3a"/>';
+    var xt = [], yt = [];
+    for (var v = 6; v <= 12; v++) if (v >= xmin && v <= xmax) xt.push(v);
+    for (var w = ymin; w <= ymax; w++) yt.push(w);
+    xt.forEach(function (v) { s += '<line x1="' + px(v) + '" y1="' + T + '" x2="' + px(v) + '" y2="' + (H - B) + '" stroke="#1e2a3a" stroke-width=".5"/><text x="' + px(v) + '" y="' + (H - 10) + '" fill="#8ca0b3" font-size="10" text-anchor="middle">' + lab(v) + '</text>'; });
+    yt.forEach(function (v) { s += '<line x1="' + L + '" y1="' + py(v) + '" x2="' + (W - R) + '" y2="' + py(v) + '" stroke="#1e2a3a" stroke-width=".5"/><text x="' + (L - 6) + '" y="' + (py(v) + 3) + '" fill="#8ca0b3" font-size="10" text-anchor="end">' + lab(v) + '</text>'; });
+    s += '<text x="' + (W - R) + '" y="' + (H - 10) + '" fill="#8ca0b3" font-size="10" text-anchor="end">TVL</text>';
+    // bootstrap-style band: curve +/- residual quartiles
+    var top = [], bot = [];
+    for (var x = xmin; x <= xmax + 0.01; x += (xmax - xmin) / 40) {
+      top.push([px(x), py(a10 + b10 * x + q(0.75) / ln10)]);
+      bot.push([px(x), py(a10 + b10 * x + q(0.25) / ln10)]);
+    }
+    s += '<path d="M' + top.map(function (p) { return p[0].toFixed(1) + ' ' + p[1].toFixed(1); }).join(' L') +
+      ' L' + bot.slice().reverse().map(function (p) { return p[0].toFixed(1) + ' ' + p[1].toFixed(1); }).join(' L') +
+      ' Z" fill="rgba(57,208,184,.12)"/>';
+    s += '<line x1="' + px(xmin) + '" y1="' + py(a10 + b10 * xmin) + '" x2="' + px(xmax) + '" y2="' + py(a10 + b10 * xmax) + '" stroke="#39d0b8" stroke-width="1.6"/>';
+    rows.forEach(function (r) { s += '<circle cx="' + px(Math.log10(r.tvl)).toFixed(1) + '" cy="' + py(Math.log10(Math.max(1e4, r.implied))).toFixed(1) + '" r="2.2" fill="#a78bfa" fill-opacity=".75"/>'; });
+    comps.forEach(function (c) { s += '<circle cx="' + px(Math.log10(c.tvl)).toFixed(1) + '" cy="' + py(Math.log10(c.mcap)).toFixed(1) + '" r="2.6" fill="#f5b95f" fill-opacity=".85"/>'; });
+    return s + '</svg>';
+  }
+
   function evidencePanel() {
     var p = el('div', 'panel');
     var grid = el('div', 'ladgrid');
@@ -213,15 +259,22 @@
       return '<span>' + c.range + ': <b>' + fmtPct(c.share) + '</b> of ' + c.n + '</span>';
     }).join('');
     var c = M.coefficients;
-    p.appendChild(el('div', null,
-      '<div class="coeffs" style="margin-top:4px"><span class="muted">fitted on ' + counts.comps_clean + ' clean comps + ' + counts.dated_peers + ' dated peers \u00b7 share recording a token, by years listed:</span> ' + cal + '</div>' +
+    var chartCol = el('div', null,
+      '<h2>Fitted curve, refit in this page</h2>' + fittedChartSvg() +
+      '<div class="caption">Cap on TVL: 92 traded comps (amber), the 198 ranked pre-token protocols (violet), the fitted curve and its P25&ndash;P75 band</div>');
+    var infoCol = el('div', null,
+      '<div class="coeffs"><span class="muted">fitted on ' + counts.comps_clean + ' clean comps + ' + counts.dated_peers + ' dated peers \u00b7 share recording a token, by years listed:</span> ' + cal + '</div>' +
       '<div class="coeffs">value curve (OLS, ln mcap \u223c ln tvl): intercept <span class="mono">' + c.intercept.toFixed(2) +
       ' \u00b1 ' + c.intercept_se.toFixed(2) + '</span> \u00b7 size slope <span class="mono">' + fmtSlope(c.slope) +
       ' \u00b1 ' + fmtSlope(c.slope_se) + '</span> \u00b7 value at $100M TVL <span class="mono">' + c.value_at_100m.toFixed(3) +
       '</span>\u00d7 \u00b7 flat multiple <span class="mono">' + c.flat_multiple.toFixed(3) + '</span>\u00d7</div>' +
       '<div class="coeffs">in-browser refit matches main.ts: intercept <span class="mono">' + REFIT.intercept.toFixed(2) + ' vs ' + c.intercept.toFixed(2) +
       '</span>, slope <span class="mono">' + fmtSlope(REFIT.slope) + ' vs ' + fmtSlope(c.slope) + '</span> over the same ' + REFIT.n + ' comps</div>' +
-      '<div class="reading"><b>Reading it.</b> ' + readingText() + '</div>'));
+      '<div class="reading"><b>Reading it.</b> ' + readingText() + '</div>');
+    var ev2 = el('div', 'ev2');
+    ev2.appendChild(chartCol);
+    ev2.appendChild(infoCol);
+    p.appendChild(ev2);
     return p;
   }
 
@@ -330,7 +383,7 @@
   var COLS = [
     ['rank', '#'], ['verdict', 'VERDICT'], ['proto', 'PROTOCOL'], ['tvl', 'TVL'],
     ['age', 'NO-TOKEN FOR'], ['odds', 'TOKEN ODDS'],
-    ['implied', 'IMPLIED VALUE'], ['net', 'NET/HOUR'], ['farm', 'FARM'],
+    ['implied', 'IMPLIED VALUE'], ['net', 'NET/HOUR'], ['farm', 'FARM PLAN'],
   ];
 
   function boardTable(st, list) {
@@ -354,7 +407,10 @@
         '<td class="num">' + fmtPct(r.token_odds) + '</td>' +
         '<td class="imp num">' + fmtUsd(r.implied) + '<div class="range">' + fmtUsd(r.p25) + ' &ndash; ' + fmtUsd(r.p75) + '</div></td>' +
         '<td class="num">' + '$' + e.nph.toFixed(1) + '<div class="range">$' + st.ticket / 1000 + 'K tk</div></td>' +
-        '<td class="l"><div>' + r.plan_kind + '</div><div class="range">' + r.steps.length + ' steps &middot; ' + e.hours.toFixed(0) + 'h &middot; ' + r.hold_days + 'd</div></td>' +
+        '<td class="l farmcell">' +
+        '<div class="fprose"><b>' + esc(r.steps[0].title) + '.</b> ' + esc(r.steps[0].action) + '</div>' +
+        (r.steps[1] ? '<div class="fprose"><b>' + esc(r.steps[1].title) + '.</b> ' + esc(r.steps[1].action) + '</div>' : '') +
+        '<div class="range">' + r.steps.length + ' steps \u00b7 ' + r.hold_days + 'd on $' + (st.ticket / 1000) + 'K \u00b7 net $' + e.net.toFixed(0) + ' ($' + e.nph.toFixed(1) + ' an hour)</div></td>' +
         '</tr>';
     }).join('');
     t.innerHTML = head + '<tbody>' + body + '</tbody>';
@@ -491,6 +547,7 @@
       kv('expected (gross \u00d7 odds, applied once)', fmtUsd(e.expected)) +
       kv('gas (' + r.capital + ' capital, ' + r.hold_days + 'd hold)', '$' + e.gas.toFixed(0)) +
       kv('slippage (0.15% of ticket)', '$' + e.slip.toFixed(1)) +
+      kv('capital charge (2% a year) on $' + st.ticket.toLocaleString('en-US') + ' for ' + r.hold_days + ' days', '$' + (st.ticket * 0.02 * r.hold_days / 365).toFixed(1)) +
       kv('net', fmtUsd(e.net), true) +
       kv('active hours (' + st.horizon + 'w horizon)', e.hours.toFixed(1) + 'h') +
       kv('net per hour', '$' + e.nph.toFixed(1), true) +
@@ -498,6 +555,7 @@
       kv('break-even implied value', isFinite(e.breakEven) ? fmtUsd(e.breakEven) : 'n/a')));
     econCard.appendChild(el('div', 'note',
       'FARM needs net \u2265 $25 and net/hour \u2265 $10, an hour of active work; SELECTIVE needs net \u2265 $1. ' +
+      'The capital charge is shown as the money&rsquo;s opportunity cost, not deducted from net. ' +
       'Below the break-even implied value, the same ticket loses money at these odds.'));
     grid.appendChild(econCard);
 
@@ -581,9 +639,9 @@
     app.appendChild(statCards(st, countsNow));
     app.appendChild(anchorsStrip());
     app.appendChild(accountingStrip());
-    app.appendChild(evidencePanel());
     app.appendChild(filterBar(st, countsNow));
     app.appendChild(boardTable(st, list));
+    app.appendChild(evidencePanel());
     app.appendChild(footer(st, list));
   }
 

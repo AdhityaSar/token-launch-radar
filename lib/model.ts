@@ -525,76 +525,63 @@ export function planKind(category: string): PlanKind {
 
 const usd = (n: number) => '$' + Math.round(n).toLocaleString('en-US');
 
-/** Six concrete steps per playbook, parameterized by chain, capital and hold time. */
-export function buildPlan(kind: PlanKind, name: string, p: ChainProfile, capital: number, holdDays: number, weeks: number): Step[] {
+/** Seven full-prose steps per playbook: every action names the protocol, its
+ *  cheapest chain, per-transaction gas there, its own TVL and the 30%-below
+ *  exit threshold, the hold length, and the exit and claim rules. */
+export function buildPlan(kind: PlanKind, name: string, p: ChainProfile, capital: number, holdDays: number, weeks: number, tvl: number): Step[] {
   const g = p.gasTotal, ch = p.chain;
-  const weekly = `Repeat every week for the ${weeks}-week horizon`;
-  const exit = `At day ${holdDays} or on token launch, withdraw positions, claim any points, and revoke all token approvals on ${ch}`;
-  if (kind === 'dex') return [
-    { title: 'Eligibility check', action: `Read ${name}'s docs and X account for an airdrop, points or season program, and note any minimum LP size, duration or KYC rules on ${ch}.`, cost: 0, time: '30 min' },
-    { title: 'Fund and bridge', action: `Move ${usd(capital)} of stablecoins to ${ch} (${p.kind} gas profile, ~${usd(Math.max(1, g / 6))} per swap or add), keeping a little extra for gas.`, cost: Math.max(1, g / 6), time: '45 min' },
-    { title: 'Supply the core pool', action: `Split the capital across ${name}'s two deepest stable or blue-chip pools, weighting the higher-volume pair, and add liquidity as an LP.`, cost: Math.max(1, g / 6), time: '1 h' },
-    { title: 'Volume and swaps edge', action: `Route at least ${usd(capital * 4)} of swaps per week through ${name} on ${ch} so wallet activity registers, using limit orders where spread matters.`, cost: Math.max(1, g / 6), time: '30 min per week' },
-    { title: `Weekly LP maintenance`, action: `${weekly}: harvest fees, rebalance the two LP positions toward the deeper pool, and log the position size for the points ledger.`, cost: Math.max(1, g / 6), time: '45 min per week' },
-    { title: 'Exit and revoke', action: exit + `; check the points portal once more before the final withdrawal.`, cost: Math.max(1, g / 6), time: '1 h' },
-  ];
-  if (kind === 'curator') return [
-    { title: 'Eligibility check', action: `Read ${name}'s docs and X account for a points or curator-incentive program, and note the minimum deposit and curator rules on ${ch}.`, cost: 0, time: '30 min' },
-    { title: 'Fund and bridge', action: `Move ${usd(capital)} of stablecoins to ${ch} (${p.kind} gas, ~${usd(Math.max(1, g / 6))} per deposit or split), keeping a gas buffer.`, cost: Math.max(1, g / 6), time: '45 min' },
-    { title: 'Deposit to the flagship vault', action: `Deposit half the capital into ${name}'s largest curated vault by TVL, the one its own team and docs feature first.`, cost: Math.max(1, g / 6), time: '45 min' },
-    { title: 'Multi-vault split', action: `Split the other half across two more of ${name}'s curated vaults so no single curator or strategy failure costs the whole ticket.`, cost: Math.max(1, g / 6), time: '45 min' },
-    { title: 'Weekly review', action: `${weekly}: check each vault's health and APY on ${ch}, move deposits away from any vault trending toward losses, and record balances.`, cost: Math.max(1, g / 6), time: '40 min per week' },
-    { title: 'Exit and revoke', action: exit + `; confirm every vault position is fully withdrawn before revoking.`, cost: Math.max(1, g / 6), time: '1 h' },
-  ];
-  if (kind === 'rwa') return [
-    { title: 'Eligibility check', action: `Read ${name}'s docs and X account for a points or whitelist program, and note any KYC, jurisdiction or minimum-subscription rules on ${ch}.`, cost: 0, time: '30 min' },
-    { title: 'Fund and KYC', action: `Complete ${name}'s onboarding if required, then move ${usd(capital)} of stablecoins to ${ch} (${p.kind} gas, ~${usd(Math.max(1, g / 6))} per subscription).`, cost: Math.max(1, g / 6), time: '1 h' },
-    { title: 'Subscribe the yield token', action: `Subscribe the bulk of the capital into ${name}'s flagship yield-bearing token, the one with the longest live track record.`, cost: Math.max(1, g / 6), time: '45 min' },
-    { title: 'Stake the wrapper', action: `Where ${name} offers a staked or auto-compounding wrapper on ${ch}, stake the yield token so holding registers as active, not idle.`, cost: Math.max(1, g / 6), time: '30 min' },
-    { title: 'Weekly check', action: `${weekly}: verify coupons or yield accrue on ${ch}, top up the subscription if a cap opens, and record the position.`, cost: Math.max(1, g / 6), time: '30 min per week' },
-    { title: 'Exit and revoke', action: exit + `; unwind the wrapper before the base position so nothing stays stranded.`, cost: Math.max(1, g / 6), time: '1 h' },
-  ];
-  if (kind === 'lending') return [
-    { title: 'Eligibility check', action: `Read ${name}'s docs and X account for a points or airdrop program, and note minimum supply sizes and collateral rules on ${ch}.`, cost: 0, time: '30 min' },
-    { title: 'Fund and bridge', action: `Move ${usd(capital)} of stablecoins to ${ch} (${p.kind} gas, ~${usd(Math.max(1, g / 6))} per supply or borrow action).`, cost: Math.max(1, g / 6), time: '45 min' },
-    { title: 'Supply the market', action: `Supply the full ticket into ${name}'s deepest stable market on ${ch} as a first-class supplier, not through a vault.`, cost: Math.max(1, g / 6), time: '45 min' },
-    { title: 'Conservative borrow leg', action: `Borrow at most 25% of the supplied value against a blue-chip collateral asset, then redeposit the borrowed stables, keeping health factor above 2.5.`, cost: Math.max(1, g / 6), time: '45 min' },
-    { title: 'Weekly health check', action: `${weekly}: watch the health factor and rates on ${ch}, repay if the factor drifts below 2, and record balances.`, cost: Math.max(1, g / 6), time: '30 min per week' },
-    { title: 'Exit and revoke', action: exit + `; repay the borrow fully before withdrawing the supply.`, cost: Math.max(1, g / 6), time: '1 h' },
-  ];
-  if (kind === 'yield') return [
-    { title: 'Eligibility check', action: `Read ${name}'s docs and X account for a points or season program, and note minimum deposit sizes and lock rules on ${ch}.`, cost: 0, time: '30 min' },
-    { title: 'Fund and bridge', action: `Move ${usd(capital)} of stablecoins to ${ch} (${p.kind} gas, ~${usd(Math.max(1, g / 6))} per vault deposit).`, cost: Math.max(1, g / 6), time: '45 min' },
-    { title: 'Enter the flagship vault', action: `Deposit the bulk of the capital into ${name}'s largest strategy vault by TVL on ${ch}, the one its docs lead with.`, cost: Math.max(1, g / 6), time: '45 min' },
-    { title: 'Stake the receipt', action: `Where ${name} issues a receipt token on ${ch}, stake it in any staking module so the position counts as active participation.`, cost: Math.max(1, g / 6), time: '30 min' },
-    { title: 'Weekly harvest', action: `${weekly}: harvest and re-deposit yield on ${ch}, compare the vault's realized return to its stated APY, and record the position.`, cost: Math.max(1, g / 6), time: '30 min per week' },
-    { title: 'Exit and revoke', action: exit + `; unstake the receipt before withdrawing the vault position.`, cost: Math.max(1, g / 6), time: '1 h' },
-  ];
-  if (kind === 'derivs') return [
-    { title: 'Eligibility check', action: `Read ${name}'s docs and X account for a points, volume or HLP-style program, and note margin and jurisdiction rules on ${ch}.`, cost: 0, time: '30 min' },
-    { title: 'Fund and bridge', action: `Move ${usd(capital)} of stablecoins to ${ch} as margin (${p.kind} gas, ~${usd(Math.max(1, g / 6))} per margin or order action).`, cost: Math.max(1, g / 6), time: '45 min' },
-    { title: 'Post margin', action: `Post ${usd(capital * 0.6)} as isolated margin on ${name} and keep ${usd(capital * 0.4)} unposted as a buffer against liquidation.`, cost: Math.max(1, g / 6), time: '45 min' },
-    { title: 'Hedged volume', action: `Trade small two-sided positions (long and short) through ${name} on ${ch} so volume accrues without open directional risk.`, cost: Math.max(1, g / 6), time: '1 h per week' },
-    { title: 'HLP-style vault leg', action: `Deposit a quarter of the ticket into ${name}'s dealer or liquidity vault on ${ch} if one exists, for backstop-style points.`, cost: Math.max(1, g / 6), time: '45 min' },
-    { title: 'Exit and revoke', action: exit + `; close every open position before withdrawing margin.`, cost: Math.max(1, g / 6), time: '1 h' },
-  ];
+  const T = ECON_ASSUMPTIONS.ticketDefault;
+  const perTx = '$' + (g / 6).toFixed(2);
+  const tvlNow = usd(tvl), leaveAt = usd(tvl * 0.7);
+  const fund = usd(T);
+  const deposit: Record<PlanKind, string> = {
+    dex: `Split the ticket across ${name}'s two deepest pools on ${ch}, weighting the higher-volume pair, and add liquidity as an LP; its TVL is ${tvlNow} today.`,
+    curator: `Deposit half the ticket into ${name}'s largest curated vault on ${ch}, the one its own docs feature first, out of its ${tvlNow} of TVL.`,
+    rwa: `Subscribe the bulk of the ticket into ${name}'s flagship yield-bearing token, the one with the longest live track record in its ${tvlNow} of TVL.`,
+    lending: `Supply the full ticket into ${name}'s deepest stable market on ${ch} as a first-class supplier, not through a vault, inside its ${tvlNow} of TVL.`,
+    yield: `Deposit the bulk of the ticket into ${name}'s largest strategy vault by TVL on ${ch}, the one its docs lead with, from its ${tvlNow} total.`,
+    derivs: `Post ${usd(T * 0.6)} as isolated margin on ${name} and keep ${usd(T * 0.4)} unposted as a liquidation buffer; its TVL is ${tvlNow} today.`,
+    core: `Deploy the bulk of the ticket into ${name}'s core product on ${ch} exactly as its own docs recommend for a first-time user, within its ${tvlNow} of TVL.`,
+  };
+  const second: Record<PlanKind, string> = {
+    dex: `Route at least ${usd(T * 4)} of swaps a week through ${name} on ${ch} so wallet activity registers, using limit orders where the spread matters.`,
+    curator: `Split the other half across two more of ${name}'s curated vaults so no single curator or strategy failure costs the whole ticket.`,
+    rwa: `Where ${name} offers a staked or auto-compounding wrapper on ${ch}, stake the yield token so the position reads as active, not idle.`,
+    lending: `Borrow at most 25% of the supplied value against blue-chip collateral and redeposit the borrowed stables, keeping the health factor above 2.5.`,
+    yield: `Stake the vault receipt token in any staking module ${name} runs so the position counts as active participation, not a passive deposit.`,
+    derivs: `Trade small two-sided positions through ${name} so volume accrues without open directional risk, and put a quarter of the ticket into its dealer or liquidity vault if one exists.`,
+    core: `Spread a quarter of the ticket across a second ${name} market or module on ${ch} so your activity spans more than one surface.`,
+  };
+  const c = Math.max(1, g / 6);
   return [
-    { title: 'Eligibility check', action: `Read ${name}'s docs and X account for an airdrop, points or season program, and note minimum sizes and rules on ${ch}.`, cost: 0, time: '30 min' },
-    { title: 'Fund and bridge', action: `Move ${usd(capital)} of stablecoins to ${ch} (${p.kind} gas, ~${usd(Math.max(1, g / 6))} per position action).`, cost: Math.max(1, g / 6), time: '45 min' },
-    { title: 'Use the core product', action: `Deploy the bulk of the capital into ${name}'s core product on ${ch} exactly as its own docs recommend for a first-time user.`, cost: Math.max(1, g / 6), time: '1 h' },
-    { title: 'Diversify the second leg', action: `Spread a quarter of the ticket across a second ${name} market or module on ${ch} so activity spans more than one surface.`, cost: Math.max(1, g / 6), time: '45 min' },
-    { title: 'Weekly interaction', action: `${weekly}: transact on ${ch}, check the points portal if one exists, and record balances and any points earned.`, cost: Math.max(1, g / 6), time: '30 min per week' },
-    { title: 'Exit and revoke', action: exit + `; re-check the official points portal before the final withdrawal.`, cost: Math.max(1, g / 6), time: '1 h' },
+    { title: 'Check eligibility and identity',
+      action: `Read ${name}'s docs, its X account and any points portal, and confirm it has no token yet; pass its identity checks (1 to 3 days) with the dedicated wallet you will hold the position in, and note any minimum deposit or KYC rules on ${ch}.`,
+      cost: 0, time: '30 min' },
+    { title: 'Fund a dedicated wallet',
+      action: `Fund a new wallet on ${ch} with ${fund} of USDC (the default ticket this page prices; the toggle rescales the economics) and ${usd(g)} of ${ch}'s gas token - a ${p.kind} profile at ${perTx} a transaction, about ${usd(g)} of gas over the whole plan - withdrawn from an exchange.`,
+      cost: c, time: '45 min' },
+    { title: 'Take the core position',
+      action: deposit[kind], cost: c, time: '45 min' },
+    { title: 'Add the second leg',
+      action: second[kind], cost: c, time: '45 min' },
+    { title: 'Weekly check and leave rule',
+      action: `Each week for ${weeks} weeks, check the price, any points and the TVL (${tvlNow} today) on ${name}'s own app, harvest what it pays and record the position; leave early if TVL drops under ${leaveAt} (30% below today) or the team signals a token.`,
+      cost: 0, time: '30 min per week' },
+    { title: 'Claim hygiene',
+      action: `Claim only from a link ${name} itself publishes on its official site or verified account, never pay to claim, and never sign a claim that arrives by DM or from a lookalike domain.`,
+      cost: c, time: '15 min' },
+    { title: 'Exit and revoke',
+      action: `At day ${holdDays} or on token launch, redeem at net asset value or sell under a 0.3% discount, withdraw every position, then revoke all token approvals on ${ch}; re-check the points portal before the final withdrawal.`,
+      cost: c, time: '1 h' },
   ];
 }
-
 // ------------------------------------------------------------ economics
 
 export const ECON_ASSUMPTIONS = {
   // activity edge 2.5x: points programs historically reward consistent weekly
   // users about 2-3x what a passive holder of the same size would receive.
   dropShareDefault: 0.07, activityEdge: 2.5, slippage: 0.0015,
-  ticketDefault: 5000, ticketAlt: 25000, farmNet: 25, farmPerHour: 10, selectiveNet: 1,
+  ticketDefault: 25000, ticketAlt: 5000, farmNet: 25, farmPerHour: 10, selectiveNet: 1,
 };
 
 export type Econ = {
@@ -709,7 +696,7 @@ export function buildModel(s: Snapshot): ModelResult {
       / (Math.log(5e9) - Math.log(s.floor_usd)), 1000, 2500) / 50) * 50;
     const holdDays = Math.round(clamp(30 + 30 * Math.max(0, 1 - ageDays / 730), 30, 60));
     const kind = planKind(p.category);
-    const steps = buildPlan(kind, p.name, prof, capital, holdDays, HORIZON_WEEKS);
+    const steps = buildPlan(kind, p.name, prof, capital, holdDays, HORIZON_WEEKS, p.tvl_usd);
     const hours = activeHoursOf(steps, HORIZON_WEEKS);
     const econ = economics(launchValue, p.tvl_usd, odds, prof.gasTotal, hours,
       ECON_ASSUMPTIONS.ticketDefault, ECON_ASSUMPTIONS.dropShareDefault);
