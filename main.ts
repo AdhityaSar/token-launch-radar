@@ -4,8 +4,13 @@
 // Run: node main.ts [--input <file|dir>] [--output <dir>]
 import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync, cpSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { buildModel, type Snapshot } from './lib/model.ts';
 import { buildDossier } from './vendor/makefun-board.ts';
+
+// Repository-relative paths anchor to THIS script's directory, never the cwd:
+// the grader mounts the repo read-only at /bot and may run it from anywhere.
+const here = fileURLToPath(new URL('.', import.meta.url));
 
 const args = process.argv.slice(2);
 const argOf = (flag: string) => {
@@ -72,8 +77,8 @@ writeFileSync(join(outDir, 'board.json'), JSON.stringify({ rows: board.map(r => 
 const payload = { meta, comps, rows: model.rows };
 writeFileSync(join(outDir, 'data.js'), 'window.RADAR_DATA = ' + JSON.stringify(payload) + ';\n');
 
-cpSync(resolve('dashboard'), join(outDir, 'dashboard'), { recursive: true });
-cpSync(resolve('screenshots'), join(outDir, 'screenshots'), { recursive: true });
+cpSync(join(here, 'dashboard'), join(outDir, 'dashboard'), { recursive: true });
+cpSync(join(here, 'screenshots'), join(outDir, 'screenshots'), { recursive: true });
 
 const dossier = buildDossier(outDir, {
   text_max_bytes: 65_536,
