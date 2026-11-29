@@ -151,65 +151,50 @@ export function solveRidge(X: number[][], y: number[], lambda: number): number[]
 export type ValueTerm = 'size' | 'growth' | 'age' | 'chains' | 'category';
 export const VALUE_TERM_ORDER: ValueTerm[] = ['size', 'growth', 'age', 'chains', 'category'];
 
+// value-model section: the v5 4-feature closed-form ridge on ln(mcap).
 export type ValueModel = {
   terms: ValueTerm[];
-  beta: number[];               // ridge fit on ln(mcap), lambda = VALUE_RIDGE
+  cols: ValueTerm[];            // linear terms in beta order (never 'category')
+  beta: number[];               // [intercept, slope, slope, ...], ridge lambda on slopes only
   catEffect: Record<string, number>; // shrunk residual means, prior = 5 comps
   flatMultiple: number;         // median mcap/tvl over the fit set (baseline)
-  valueAt100M: number;          // fitted multiple at $100M TVL
-  intercept: number; slope: number; // of ln mcap ~ ln tvl (always reported)
-  _lin: ValueTerm[];
-  _mus: Record<string, number>;
-  _sds: Record<string, number>;
+  valueAt100M: number;          // fitted multiple at $100M TVL, 0 growth, 1y age
 };
 
-const VALUE_RIDGE = 0;          // plain OLS (stated on the page); shrinkage lives only in the
-                               // category effect's ~5-comp prior, when the ladder keeps it
+const VALUE_RIDGE = 3;          // closed-form ridge lambda on the slopes, never the intercept
 const CAT_PRIOR = 5;            // comps of prior strength per category
-const GROWTH_GAIN = 3;          // tanh(3 x 7d growth) squashes outliers
+const GROWTH_GAIN = 3;          // odds model: tanh(3 x 7d growth) squashes outliers
+const SIZE_CENTER = 18;         // ln(TVL) - 18
+const AGE_CAP = 1095;           // no-token age capped at 3 years
+const AGE_CENTER = 0.7;         // sqrt(min(age,1095)/1095) - 0.7
+const CHAIN_CENTER = 1;         // ln(nchains) - 1
 
-function zscored(cols: number[][]): number[][] {
-  const out = cols.map(c => {
-    const mu = c.reduce((a, b) => a + b, 0) / c.length;
-    const sd = Math.sqrt(c.reduce((a, b) => a + (b - mu) ** 2, 0) / c.length) || 1;
-    return c.map(v => (v - mu) / sd);
-  });
-  return out;
+/** The four v5 features, at fixed centers so the closed form is stable across
+ *  leave-one-out, walk-forward and bootstrap refits. */
+export function featureOf(t: ValueTerm, c: Comp): number {
+  switch (t) {
+    case 'size': return Math.log(c.tvl) - SIZE_CENTER;
+    case 'growth': return Math.tanh(c.g7); // change_7d is a fraction (0.05 = 5%):
+      // tanh() keeps live values in play and saturates the misreported
+      // extremes; a /50 divisor is for percent-scaled fields and leaves the
+      // feature inert on this snapshot.
+    case 'age': return Math.sqrt(Math.min(c.age_years * 365.25, AGE_CAP) / AGE_CAP) - AGE_CENTER;
+    case 'chains': return Math.log(c.nchains) - CHAIN_CENTER;
+    default: return 0;
+  }
 }
 
-function valueRow(c: Comp, terms: ValueTerm[], mus: Record<string, number>, sds: Record<string, number>): number[] {
-  const raw: Record<ValueTerm, number> = {
-    size: Math.log(c.tvl),
-    growth: Math.tanh(GROWTH_GAIN * c.g7),
-    age: Math.min(c.age_years, 8),
-    chains: Math.log(c.nchains),
-    category: 0,
-  };
-  const row = [1];
-  for (const t of terms) if (t !== 'category') row.push((raw[t] - mus[t]) / sds[t]);
-  return row;
-}
-
-/** Fit the launch-value curve on comps: ridge on ln(mcap) with the chosen terms,
- *  plus a category effect shrunk toward zero with ~5 comps of prior. */
+/** Fit the launch value on comps: closed-form ridge (lambda 3 on the slopes,
+ *  never the intercept) on ln(mcap) with the chosen terms, plus a category
+ *  effect shrunk toward zero with ~5 comps of prior when the ladder keeps it. */
 export function fitValue(comps: Comp[], terms: ValueTerm[]): ValueModel {
   const lin = terms.filter(t => t !== 'category');
-  const useCat = terms.includes('category');
-  const raws = lin.map(t => comps.map(c => ({
-    size: Math.log(c.tvl), growth: Math.tanh(GROWTH_GAIN * c.g7),
-    age: Math.min(c.age_years, 8), chains: Math.log(c.nchains), category: 0,
-  }[t])));
-  const mus: Record<string, number> = {}, sds: Record<string, number> = {};
-  lin.forEach((t, i) => {
-    mus[t] = raws[i].reduce((a, b) => a + b, 0) / comps.length;
-    sds[t] = Math.sqrt(raws[i].reduce((a, b) => a + (b - mus[t]) ** 2, 0) / comps.length) || 1;
-  });
-  const X = comps.map(c => valueRow(c, lin, mus, sds));
+  const X = comps.map(c => [1, ...lin.map(t => featureOf(t, c))]);
   const y = comps.map(c => Math.log(c.mcap));
-  const beta = solveRidge(X, y, VALUE_RIDGE);
+  const beta = solveRidge(X, y, lin.length ? VALUE_RIDGE : 0);
 
   let catEffect: Record<string, number> = {};
-  if (useCat) {
+  if (terms.includes('category')) {
     const res: Record<string, number[]> = {};
     comps.forEach((c, i) => {
       const p = beta.reduce((a, b, j) => a + b * X[i][j], 0);
@@ -220,27 +205,21 @@ export function fitValue(comps: Comp[], terms: ValueTerm[]): ValueModel {
         * (rs.reduce((a, b) => a + b, 0) / rs.length);
     }
   }
-  // always report the plain ln mcap ~ ln tvl view for the page
-  const Xs = comps.map(c => [1, Math.log(c.tvl)]);
-  const [intercept, slope] = solveRidge(Xs, y, 0);
   const flat = median(comps.map(c => c.mcap / c.tvl));
-  return {
-    terms, beta, catEffect, flatMultiple: flat,
-    valueAt100M: Math.exp(intercept + slope * Math.log(1e8)) / 1e8,
-    intercept, slope,
-    _lin: lin, _mus: mus, _sds: sds,
-  };
+  const at100M = predictValue(
+    { terms, cols: lin, beta, catEffect, flatMultiple: flat, valueAt100M: 0 },
+    { slug: '', name: '', category: '', tvl: 1e8, mcap: 0, listed_at: null, age_years: 1, g7: 0, nchains: 2, has_token: false } as Comp);
+  return { terms, cols: lin, beta, catEffect, flatMultiple: flat, valueAt100M: at100M / 1e8 };
 }
 
 /** Predict launch value (mcap if a token launched) for one comp-shaped row. */
 export function predictValue(m: ValueModel, c: Comp): number {
-  if (!m._lin.length) return m.flatMultiple * c.tvl;
-  const row = valueRow(c, m._lin, m._mus, m._sds);
-  let lp = m.beta.reduce((a, b, j) => a + b * row[j], 0);
+  if (!m.cols.length) return m.flatMultiple * c.tvl;
+  let lp = m.beta[0];
+  for (let j = 0; j < m.cols.length; j++) lp += m.beta[j + 1] * featureOf(m.cols[j], c);
   if (m.catEffect && m.catEffect[c.category] != null) lp += m.catEffect[c.category];
   return Math.exp(Math.min(lp, 50));
 }
-
 // ------------------------------------------------------------ held-out tests
 
 /** Multiplicative miss: how many times off the prediction is, >= 1 either way. */
@@ -275,6 +254,14 @@ export type LadderRow = {
   term: string; loo: number; wf: number; kept: boolean; note?: string;
 };
 
+const TERM_LABEL: Record<ValueTerm, string> = {
+  size: '+ size (ln TVL - 18)',
+  growth: '+ 7-day growth (tanh)',
+  age: '+ no-token age (sqrt, capped 3y)',
+  chains: '+ chain count (ln)',
+  category: '+ category effect (shrunk)',
+};
+
 /** The value term ladder: a term is kept only if it lowers BOTH held-out misses. */
 export function valueLadder(comps: Comp[], shuffleSeed = 7): { rows: LadderRow[]; kept: ValueTerm[] } {
   const rows: LadderRow[] = [];
@@ -285,7 +272,7 @@ export function valueLadder(comps: Comp[], shuffleSeed = 7): { rows: LadderRow[]
     const trial = [...kept, t];
     const loo = looMiss(comps, trial), wf = wfMiss(comps, trial);
     const good = loo < prevLoo && wf < prevWf;
-    rows.push({ term: '+ ' + t, loo, wf, kept: good });
+    rows.push({ term: TERM_LABEL[t], loo, wf, kept: good });
     if (good) { kept.push(t); prevLoo = loo; prevWf = wf; }
   }
   // control: each comp gets the 7d growth of the protocol at the mirrored TVL
@@ -425,7 +412,7 @@ const BOOT_N = 200;
 const BOOT_SEED = 20261114;
 
 export type BootResult = {
-  interceptSe: number; slopeSe: number;
+  coefSe: number[];             // bootstrap s.e. per beta position (intercept first)
   rowRanges: Record<string, [number, number]>;  // slug -> P25/P75 of implied value
   compRanges: Record<string, [number, number]>; // slug -> P25/P75 of predicted launch value
   honesty: { inside: number; total: number; nominal: number };
@@ -439,7 +426,7 @@ export function bootstrap(
   rows: { slug: string; category: string; tvl: number; age_years: number; g7: number; nchains: number; catshare: number }[],
 ): BootResult {
   const rng = mulberry32(BOOT_SEED);
-  const intercepts: number[] = [], slopes: number[] = [];
+  const betas: number[][] = [];
   const rowSamples: Record<string, number[]> = {}, compSamples: Record<string, number[]> = {};
   for (const r of rows) rowSamples[r.slug] = [];
   for (const c of comps) compSamples[c.slug] = [];
@@ -449,7 +436,7 @@ export function bootstrap(
     const ps = Array.from({ length: peers.length }, () => pick(peers));
     const vm = fitValue(cs, terms);
     const om = fitOdds(ps, oddsTerms);
-    intercepts.push(vm.intercept); slopes.push(vm.slope);
+    betas.push(vm.beta);
     // ln-residuals of this fit, resampled onto each prediction
     const resids = cs.map(c => Math.log(Math.max(1e-9, predictValue(vm, c) / c.mcap)));
     const drawE = () => resids[Math.floor(rng() * resids.length)];
@@ -470,8 +457,11 @@ export function bootstrap(
   const later = [...comps].sort((a, b) => (a.listed_at || '').localeCompare(b.listed_at || '')).slice(comps.length >> 1);
   let inside = 0;
   for (const c of later) { const [lo, hi] = compRanges[c.slug]; if (c.mcap >= lo && c.mcap <= hi) inside += 1; }
+  const k = betas[0].length;
+  const coefSe: number[] = [];
+  for (let j = 0; j < k; j++) coefSe.push(sd(betas.map(b => b[j])));
   return {
-    interceptSe: sd(intercepts), slopeSe: sd(slopes),
+    coefSe,
     rowRanges, compRanges,
     honesty: { inside, total: later.length, nominal: 0.5 },
   };
@@ -741,7 +731,9 @@ export function buildModel(s: Snapshot): ModelResult {
   for (const r of rows) verdicts[r.verdict] += 1;
 
   const flatRow = vLad.rows[0];
-  const finalRung = vLad.rows.find(x => x.term === '+ ' + vLad.kept[vLad.kept.length - 1]);
+  const finalRung = vLad.kept.length
+    ? vLad.rows.find(x => x.term === TERM_LABEL[vLad.kept[vLad.kept.length - 1]])
+    : undefined;
   const modelBrier = oLad.rows.length > 1 ? oLad.rows[oLad.rows.length - 1].brier : oLad.rows[0].brier;
 
   const meta = {
@@ -755,8 +747,8 @@ export function buildModel(s: Snapshot): ModelResult {
     value_ladder: vLad.rows, value_kept: vLad.kept,
     odds_ladder: oLad.rows, odds_kept: oLad.kept,
     coefficients: {
-      intercept: vm.intercept, slope: vm.slope,
-      intercept_se: boot.interceptSe, slope_se: boot.slopeSe,
+      cols: vm.cols, beta: vm.beta, se: boot.coefSe,
+      ridge_lambda: VALUE_RIDGE,
       value_at_100m: vm.valueAt100M, flat_multiple: vm.flatMultiple,
     },
     misses: {
@@ -777,7 +769,7 @@ export function buildModel(s: Snapshot): ModelResult {
 
   return {
     board, rows,
-    comps: comps.map(c => ({ slug: c.slug, name: c.name, category: c.category, tvl: c.tvl, mcap: c.mcap, listed_at: c.listed_at, has_token: c.has_token })),
+    comps: comps.map(c => ({ slug: c.slug, name: c.name, category: c.category, tvl: c.tvl, mcap: c.mcap, listed_at: c.listed_at, has_token: c.has_token, g7: c.g7, age_years: c.age_years, nchains: c.nchains })),
     meta,
   };
 }

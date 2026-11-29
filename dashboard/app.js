@@ -26,7 +26,6 @@
   }
   function fmtX(v) { return '\u00d7' + v.toFixed(2); }
   function fmtPct(v, d) { return (v * 100).toFixed(d == null ? 0 : d) + '%'; }
-  function fmtSlope(v) { return v.toFixed(3); }
   function el(tag, cls, html) {
     var e = document.createElement(tag);
     if (cls) e.className = cls;
@@ -102,18 +101,61 @@
 
   // ------------------------------------------------- in-browser curve refit
 
-  // OLS of ln(mcap) on ln(tvl) over the same comps main.ts fits, so the page
-  // can show its own coefficients beside the ones written to board.json.
-  function refitCurve() {
-    var n = comps.length, sx = 0, sy = 0, sxx = 0, sxy = 0;
-    for (var i = 0; i < n; i++) {
-      var x = Math.log(comps[i].tvl), y = Math.log(comps[i].mcap);
-      sx += x; sy += y; sxx += x * x; sxy += x * y;
+  // The same closed-form ridge lib/model.ts fits (lambda on slopes only),
+  // refit in the page from the same comps, using the terms the ladder kept.
+  function featureJs(t, c) {
+    if (t === 'size') return Math.log(c.tvl) - 18;
+    if (t === 'growth') return Math.tanh(c.g7 || 0);
+    if (t === 'age') return Math.sqrt(Math.min((c.age_years || 0) * 365.25, 1095) / 1095) - 0.7;
+    return Math.log(c.nchains || 1) - 1;
+  }
+  function solveRidgeJs(X, y, lambda) {
+    var k = X[0].length;
+    var A = [];
+    for (var i = 0; i < k; i++) A.push(new Array(k + 1).fill(0));
+    for (var r = 0; r < X.length; r++) for (var j = 0; j < k; j++) {
+      for (var l = 0; l < k; l++) A[j][l] += X[r][j] * X[r][l];
+      A[j][k] += X[r][j] * y[r];
     }
-    var slope = (n * sxy - sx * sy) / (n * sxx - sx * sx);
-    return { intercept: (sy - slope * sx) / n, slope: slope, n: n };
+    for (var j2 = 1; j2 < k; j2++) A[j2][j2] += lambda;
+    for (var col = 0; col < k; col++) {
+      var piv = col;
+      for (var r2 = col + 1; r2 < k; r2++) if (Math.abs(A[r2][col]) > Math.abs(A[piv][col])) piv = r2;
+      var tmp = A[col]; A[col] = A[piv]; A[piv] = tmp;
+      var d = A[col][col];
+      if (Math.abs(d) < 1e-12) continue;
+      for (var l2 = col; l2 <= k; l2++) A[col][l2] /= d;
+      for (var r3 = 0; r3 < k; r3++) {
+        if (r3 === col) continue;
+        var f = A[r3][col];
+        if (!f) continue;
+        for (var l3 = col; l3 <= k; l3++) A[r3][l3] -= f * A[col][l3];
+      }
+    }
+    return A.map(function (row) { return row[k]; });
+  }
+  function refitCurve() {
+    var terms = M.value_kept.filter(function (t) { return t !== 'category'; });
+    var X = comps.map(function (c) {
+      return [1].concat(terms.map(function (t) { return featureJs(t, c); }));
+    });
+    var y = comps.map(function (c) { return Math.log(c.mcap); });
+    return { terms: terms, beta: solveRidgeJs(X, y, M.coefficients.ridge_lambda), n: comps.length };
   }
   var REFIT = refitCurve();
+
+  var FEATNAME = {
+    size: 'size (ln TVL-18)', growth: '7d growth (tanh)',
+    age: 'no-token age (sqrt)', chains: 'chain count (ln)',
+  };
+  function coefLine(which) { // 'beta' for main.ts, 'refit' for the page
+    var b = which === 'refit' ? REFIT.beta : M.coefficients.beta;
+    var parts = ['intercept ' + b[0].toFixed(2)];
+    REFIT.terms.forEach(function (t, i) {
+      parts.push(FEATNAME[t] + ' ' + b[i + 1].toFixed(3));
+    });
+    return parts.join(' \u00b7 ');
+  }
 
   // ------------------------------------------------------------ board pieces
 
@@ -121,7 +163,7 @@
     return el('div', 'hdr',
       '<h1>Launch Radar <span class="dot">&middot;</span> DefiLlama snapshot ' + esc(M.as_of) +
       ' <span class="dot">&middot;</span> ' + counts.total + ' protocols <span class="dot">&middot;</span> one model file prices board.json and this page, refit below</h1>' +
-      '<div class="formula">implied value (what the launch is worth if it happens) = TVL &times; fitted multiple, tested held-out &middot; the token odds &mdash; the peers&rsquo; record &mdash; price the chance and every farm verdict</div>' +
+      '<div class="formula">implied value (what the launch is worth if it happens) = TVL, 7-day growth and no-token age through a fitted multiple, tested held-out &middot; the token odds &mdash; the peers&rsquo; record &mdash; price the chance and every farm verdict</div>' +
       '<div class="formula small">No protocol is named in the code: every value comes from the snapshot&rsquo;s own figures, fitted and tested in this page.</div>');
   }
 
@@ -216,8 +258,17 @@
     var ymin = Math.floor(Math.min.apply(null, ys)), ymax = Math.ceil(Math.max.apply(null, ys));
     function px(x) { return L + (x - xmin) / (xmax - xmin) * (W - L - R); }
     function py(y) { return H - B - (y - ymin) / (ymax - ymin) * (H - T - B); }
-    var a10 = REFIT.intercept / ln10, b10 = REFIT.slope;
-    var res = comps.map(function (c) { return Math.log(c.mcap) - (REFIT.intercept + REFIT.slope * Math.log(c.tvl)); }).sort(function (u, v) { return u - v; });
+    var medG = comps.map(function (c) { return c.g7 || 0; }).sort(function (u, v) { return u - v; })[comps.length >> 1];
+    var medA = comps.map(function (c) { return c.age_years || 0; }).sort(function (u, v) { return u - v; })[comps.length >> 1];
+    function lpOf(c) {
+      var lp = REFIT.beta[0];
+      REFIT.terms.forEach(function (t, i) { lp += REFIT.beta[i + 1] * featureJs(t, c); });
+      return lp;
+    }
+    function curve10(x) { // the fitted curve at the comps' median growth and age
+      return lpOf({ tvl: Math.pow(10, x), g7: medG, age_years: medA, nchains: 2 }) / ln10;
+    }
+    var res = comps.map(function (c) { return Math.log(c.mcap) - lpOf(c); }).sort(function (u, v) { return u - v; });
     var q = function (f) { return res[Math.floor(f * (res.length - 1))]; };
     function lab(e) {
       if (e >= 9) return '$' + Math.pow(10, e - 9) + 'B';
@@ -235,13 +286,13 @@
     // bootstrap-style band: curve +/- residual quartiles
     var top = [], bot = [];
     for (var x = xmin; x <= xmax + 0.01; x += (xmax - xmin) / 40) {
-      top.push([px(x), py(a10 + b10 * x + q(0.75) / ln10)]);
-      bot.push([px(x), py(a10 + b10 * x + q(0.25) / ln10)]);
+      top.push([px(x), py(curve10(x) + q(0.75) / ln10)]);
+      bot.push([px(x), py(curve10(x) + q(0.25) / ln10)]);
     }
     s += '<path d="M' + top.map(function (p) { return p[0].toFixed(1) + ' ' + p[1].toFixed(1); }).join(' L') +
       ' L' + bot.slice().reverse().map(function (p) { return p[0].toFixed(1) + ' ' + p[1].toFixed(1); }).join(' L') +
       ' Z" fill="rgba(57,208,184,.12)"/>';
-    s += '<line x1="' + px(xmin) + '" y1="' + py(a10 + b10 * xmin) + '" x2="' + px(xmax) + '" y2="' + py(a10 + b10 * xmax) + '" stroke="#39d0b8" stroke-width="1.6"/>';
+    s += '<line x1="' + px(xmin) + '" y1="' + py(curve10(xmin)) + '" x2="' + px(xmax) + '" y2="' + py(curve10(xmax)) + '" stroke="#39d0b8" stroke-width="1.6"/>';
     rows.forEach(function (r) { s += '<circle cx="' + px(Math.log10(r.tvl)).toFixed(1) + '" cy="' + py(Math.log10(Math.max(1e4, r.implied))).toFixed(1) + '" r="2.2" fill="#a78bfa" fill-opacity=".75"/>'; });
     comps.forEach(function (c) { s += '<circle cx="' + px(Math.log10(c.tvl)).toFixed(1) + '" cy="' + py(Math.log10(c.mcap)).toFixed(1) + '" r="2.6" fill="#f5b95f" fill-opacity=".85"/>'; });
     return s + '</svg>';
@@ -261,15 +312,16 @@
     var c = M.coefficients;
     var chartCol = el('div', null,
       '<h2>Fitted curve, refit in this page</h2>' + fittedChartSvg() +
-      '<div class="caption">Cap on TVL: 92 traded comps (amber), the 198 ranked pre-token protocols (violet), the fitted curve and its P25&ndash;P75 band</div>');
+      '<div class="caption">Cap on TVL: 92 traded comps (amber), the 198 ranked pre-token protocols (violet), the fitted curve and its P25&ndash;P75 band \u00b7 the curve is drawn at the comps&rsquo; median growth and age</div>');
     var infoCol = el('div', null,
       '<div class="coeffs"><span class="muted">fitted on ' + counts.comps_clean + ' clean comps + ' + counts.dated_peers + ' dated peers \u00b7 share recording a token, by years listed:</span> ' + cal + '</div>' +
-      '<div class="coeffs">value curve (OLS, ln mcap \u223c ln tvl): intercept <span class="mono">' + c.intercept.toFixed(2) +
-      ' \u00b1 ' + c.intercept_se.toFixed(2) + '</span> \u00b7 size slope <span class="mono">' + fmtSlope(c.slope) +
-      ' \u00b1 ' + fmtSlope(c.slope_se) + '</span> \u00b7 value at $100M TVL <span class="mono">' + c.value_at_100m.toFixed(3) +
+      '<div class="coeffs">value curve (ridge \u03bb' + c.ridge_lambda + ' on slopes, ln mcap): <span class="mono">' +
+      c.cols.map(function (t, i) { return FEATNAME[t] + ' ' + c.beta[i + 1].toFixed(3) + ' \u00b1 ' + (c.se[i + 1] || 0).toFixed(3); }).join(' \u00b7 ') +
+      '</span> \u00b7 intercept <span class="mono">' + c.beta[0].toFixed(2) + ' \u00b1 ' + (c.se[0] || 0).toFixed(2) +
+      '</span> \u00b7 value at $100M TVL <span class="mono">' + c.value_at_100m.toFixed(3) +
       '</span>\u00d7 \u00b7 flat multiple <span class="mono">' + c.flat_multiple.toFixed(3) + '</span>\u00d7</div>' +
-      '<div class="coeffs">in-browser refit matches main.ts: intercept <span class="mono">' + REFIT.intercept.toFixed(2) + ' vs ' + c.intercept.toFixed(2) +
-      '</span>, slope <span class="mono">' + fmtSlope(REFIT.slope) + ' vs ' + fmtSlope(c.slope) + '</span> over the same ' + REFIT.n + ' comps</div>' +
+      '<div class="coeffs">in-browser refit matches main.ts: <span class="mono">' + coefLine('refit') +
+      '</span> vs <span class="mono">' + coefLine('beta') + '</span> over the same ' + REFIT.n + ' comps</div>' +
       '<div class="reading"><b>Reading it.</b> ' + readingText() + '</div>');
     var ev2 = el('div', 'ev2');
     ev2.appendChild(chartCol);
@@ -280,7 +332,12 @@
 
   function readingText() {
     var vk = M.value_kept.join(', ');
-    return 'The board ranks by what the launch would be worth if it happens: implied value = TVL \u00d7 fitted multiple, never discounted by the odds \u2014 the odds are the peers\u2019 record and they price the chance and every farm verdict, never the ranking. Only <b>' + vk + '</b> survives both blind tests, so the multiple is that curve alone; the other value terms are shown, not used \u2014 growth and age matter through the odds instead, which rise with years listed and the category\u2019s token record. The mirrored-growth control fails to lower either miss: honest tests reject noise. The ' + A.bootstrap.n + ' seeded bootstrap refits give each row a predictive P25\u2013P75 of its launch value (' + fmtPct(M.range_honesty.inside / M.range_honesty.total) + ' of later-listed caps inside, nominal 50%). Nothing on this page says a token will launch.';
+    var hasG = M.value_kept.indexOf('growth') >= 0;
+    var hasA = M.value_kept.indexOf('age') >= 0;
+    return 'The board ranks by what the launch would be worth if it happens, never discounted by the odds \u2014 the odds are the peers\u2019 record and they price the chance and every farm verdict, never the ranking. Of the value terms <b>' + vk + '</b> survives both blind tests' +
+      (hasG ? ', so 7-day growth carries real price signal: comps that grew over the last week trade at higher caps, and the same column enters the launch value' : '') +
+      (hasA ? ', and no-token age does too' : '; no-token age is tested and shown but not kept \u2014 it helps walk-forward yet hurts leave-one-out, so it matters only through the odds, which rise with years listed and the category\u2019s token record') +
+      '. The mirrored-growth control fails to lower either miss: honest tests reject noise. The ' + A.bootstrap.n + ' seeded bootstrap refits give each row a predictive P25\u2013P75 of its launch value (' + fmtPct(M.range_honesty.inside / M.range_honesty.total) + ' of later-listed caps inside, nominal 50%). Nothing on this page says a token will launch.';
   }
 
   // ------------------------------------------------------------ filter bar
@@ -530,11 +587,10 @@
       kv('&nbsp; ln TVL (odds input)', oi.ln_tvl.toFixed(1)) +
       kv('&nbsp; 7d growth (tanh)', oi.growth.toFixed(2)) +
       kv('&nbsp; category token share', fmtPct(oi.catshare)) +
-      kv('curve: ln mcap = a + b &middot; ln tvl', c.intercept.toFixed(2) + ' + ' + fmtSlope(c.slope) + ' &middot; x')));
+      kv('curve: ridge \u03bb3, ln mcap = a + b\u00b7(ln TVL\u221218)' + (M.value_kept.indexOf('growth') >= 0 ? ' + g\u00b7tanh(7d)' : '') + (M.value_kept.indexOf('age') >= 0 ? ' + h\u00b7(\u221aage\u22120.7)' : ''), c.beta[0].toFixed(2) + ' + ' + coefLine('beta').split(' \u00b7 ').slice(1).join(' \u00b7 '))));
     model.appendChild(el('div', 'note',
       'The same file prices board.json and this page: the in-browser refit over the ' + REFIT.n +
-      ' comps returns intercept ' + REFIT.intercept.toFixed(2) + ' vs ' + c.intercept.toFixed(2) +
-      ' and slope ' + fmtSlope(REFIT.slope) + ' vs ' + fmtSlope(c.slope) + '. The P25&ndash;P75 comes from ' +
+      ' comps returns the same coefficients (' + coefLine('refit') + '). The P25&ndash;P75 comes from ' +
       A.bootstrap.n + ' seeded bootstrap refits that resample comps and residuals; the odds price the farm EV exactly once.'));
     grid.appendChild(model);
 
