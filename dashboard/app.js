@@ -81,10 +81,10 @@
   // ------------------------------------------------------------ economics
 
   // The same formula lib/model.ts states on the page: pool = drop share x
-  // implied value; gross = ticket x reward per dollar x 1.5 activity edge.
+  // launch value (before odds); the odds enter exactly once, in the expectation.
   function econ(r, st) {
     var hours = Math.max(1, r.active_hours * st.horizon / A.horizon_weeks);
-    var pool = st.drop * r.implied;
+    var pool = st.drop * r.launch_value;
     var gross = st.ticket * (pool / Math.max(1, r.tvl)) * A.activityEdge;
     var expected = gross * r.token_odds;
     var gas = r.gas_total, slip = A.slippage * st.ticket;
@@ -92,11 +92,11 @@
     var nph = net / hours;
     var verdict = (net >= A.farmNet && nph >= A.farmPerHour) ? 'FARM'
       : net >= A.selectiveNet ? 'SELECTIVE' : 'SKIP';
-    var rpd = st.ticket * st.drop / Math.max(1, r.tvl) * A.activityEdge * r.token_odds;
+    var beRate = st.ticket * st.drop * A.activityEdge / Math.max(1, r.tvl);
     return {
       pool: pool, gross: gross, expected: expected, gas: gas, slip: slip,
       net: net, hours: hours, nph: nph, verdict: verdict,
-      breakEven: rpd > 0 ? (gas + slip) / rpd : Infinity,
+      breakEven: beRate > 0 ? (gas + slip) / beRate : Infinity,
     };
   }
 
@@ -152,7 +152,7 @@
       'Kept only if they lower the miss on both blind tests; the rest shown, not used.');
     card('Worth farming, $' + (st.ticket / 1000) + 'K ticket',
       countsNow.FARM + ' farm \u00b7 ' + countsNow.SELECTIVE + ' marginal \u00b7 ' + countsNow.SKIP + ' skip',
-      'Rows beating a T-bill and $25/hour at this ticket; toggle $25K to see ' + A.ticketAlt / 1000 + 'K-ticket verdicts.');
+      'Rows clearing $25 net and $10 an hour of active work at this ticket; toggle $25K to see ' + A.ticketAlt / 1000 + 'K-ticket verdicts.');
     return wrap;
   }
 
@@ -468,10 +468,10 @@
     var econCard = el('div', 'panel');
     econCard.appendChild(el('h3', null, 'Farm economics &middot; every assumption stated'));
     econCard.appendChild(el('div', 'kv',
-      kv('airdrop pool (drop share ' + fmtPct(st.drop) + ')', fmtUsd(e.pool)) +
-      kv('reward per dollar of TVL', '$' + e.pool.toFixed(2) + ' / ' + fmtUsd(r.tvl)) +
-      kv('gross, $' + st.ticket / 1000 + 'K ticket &times; ' + A.activityEdge + '\u00d7 activity edge', fmtUsd(e.gross)) +
-      kv('expected (gross &times; odds)', fmtUsd(e.expected)) +
+      kv('airdrop pool (drop share ' + fmtPct(st.drop) + ' of launch value)', fmtUsd(e.pool)) +
+      kv('reward per dollar of TVL', '$' + (e.pool / Math.max(1, r.tvl)).toFixed(4)) +
+      kv('gross, $' + st.ticket / 1000 + 'K ticket \u00d7 ' + A.activityEdge + '\u00d7 activity edge', fmtUsd(e.gross)) +
+      kv('expected (gross \u00d7 odds, applied once)', fmtUsd(e.expected)) +
       kv('gas (' + r.capital + ' capital, ' + r.hold_days + 'd hold)', '$' + e.gas.toFixed(0)) +
       kv('slippage (0.15% of ticket)', '$' + e.slip.toFixed(1)) +
       kv('net', fmtUsd(e.net), true) +
@@ -480,7 +480,7 @@
       kv('verdict', e.verdict, e.verdict === 'FARM') +
       kv('break-even implied value', isFinite(e.breakEven) ? fmtUsd(e.breakEven) : 'n/a')));
     econCard.appendChild(el('div', 'note',
-      'FARM needs net \u2265 $25 and net/hour \u2265 $25 (a T-bill and $25 an hour); SELECTIVE needs net \u2265 $5. ' +
+      'FARM needs net \u2265 $25 and net/hour \u2265 $10, an hour of active work; SELECTIVE needs net \u2265 $1. ' +
       'Below the break-even implied value, the same ticket loses money at these odds.'));
     grid.appendChild(econCard);
 

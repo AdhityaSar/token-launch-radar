@@ -591,7 +591,7 @@ export function buildPlan(kind: PlanKind, name: string, p: ChainProfile, capital
 
 export const ECON_ASSUMPTIONS = {
   dropShareDefault: 0.07, activityEdge: 1.5, slippage: 0.0015,
-  ticketDefault: 5000, ticketAlt: 25000, farmNet: 25, farmPerHour: 25, selectiveNet: 5,
+  ticketDefault: 5000, ticketAlt: 25000, farmNet: 25, farmPerHour: 10, selectiveNet: 1,
 };
 
 export type Econ = {
@@ -618,10 +618,12 @@ export function activeHoursOf(steps: Step[], weeks: number): number {
   return Math.max(1, h);
 }
 
-/** Farm economics: pool = drop share x implied value; every assumption stated on the page. */
-export function economics(implied: number, tvl: number, odds: number, gasTotal: number,
+/** Farm economics: pool = drop share x launch value (the value if a token
+ *  launches, before odds); the odds enter exactly once, in the expectation.
+ *  Every assumption is stated on the page. */
+export function economics(launchValue: number, tvl: number, odds: number, gasTotal: number,
   activeHours: number, ticket: number, dropShare: number): Econ {
-  const pool = dropShare * implied;
+  const pool = dropShare * launchValue;
   const rewardPerDollar = pool / Math.max(1, tvl);
   const gross = ticket * rewardPerDollar * ECON_ASSUMPTIONS.activityEdge;
   const expected = gross * odds;
@@ -630,8 +632,9 @@ export function economics(implied: number, tvl: number, odds: number, gasTotal: 
   const netPerHour = net / activeHours;
   const verdict = net >= ECON_ASSUMPTIONS.farmNet && netPerHour >= ECON_ASSUMPTIONS.farmPerHour ? 'FARM'
     : net >= ECON_ASSUMPTIONS.selectiveNet ? 'SELECTIVE' : 'SKIP';
-  const rpd = ticket * dropShare / Math.max(1, tvl) * ECON_ASSUMPTIONS.activityEdge * odds;
-  const breakEvenImplied = rpd > 0 ? (gasTotal + slippage) / rpd : Infinity;
+  // net = ticket x drop x 1.5 x implied/tvl - gas - slip, so break-even in implied terms:
+  const beRate = ticket * dropShare * ECON_ASSUMPTIONS.activityEdge / Math.max(1, tvl);
+  const breakEvenImplied = beRate > 0 ? (gasTotal + slippage) / beRate : Infinity;
   return { pool, rewardPerDollar, gross, expected, gas: gasTotal, slippage, net, activeHours, netPerHour, verdict, breakEvenImplied };
 }
 
@@ -705,7 +708,7 @@ export function buildModel(s: Snapshot): ModelResult {
     const kind = planKind(p.category);
     const steps = buildPlan(kind, p.name, prof, capital, holdDays, HORIZON_WEEKS);
     const hours = activeHoursOf(steps, HORIZON_WEEKS);
-    const econ = economics(launchValue * odds, p.tvl_usd, odds, prof.gasTotal, hours,
+    const econ = economics(launchValue, p.tvl_usd, odds, prof.gasTotal, hours,
       ECON_ASSUMPTIONS.ticketDefault, ECON_ASSUMPTIONS.dropShareDefault);
     return {
       slug: p.slug, name: p.name, category: p.category, chains: p.chains,
