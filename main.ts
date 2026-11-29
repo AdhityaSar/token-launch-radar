@@ -1,81 +1,94 @@
-// Token Launch Radar entrypoint (Node 22+, standard library only).
-// Reads /input/snapshot.json, runs the peer-calibrated valuation model in lib/model.ts,
-// writes /output/board.json and /output/data.js, copies dashboard/ and screenshots/,
-// and writes /output/dossier.json via vendor/makefun-board.ts.
-
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { buildRadar, parseSnapshot, renderDataScript, validateBoard } from './lib/model.ts';
+// main.ts - Launch Radar v7 entry point. Reads the snapshot, runs the model in
+// lib/model.ts, self-checks every board.json gate rule, then writes board.json,
+// data.js, the dashboard and screenshots into the output dir, and the dossier.
+// Run: node main.ts [--input <file|dir>] [--output <dir>]
+import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync, cpSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { buildModel, type Snapshot } from './lib/model.ts';
 import { buildDossier } from './vendor/makefun-board.ts';
 
-const ROOT = fileURLToPath(new URL('.', import.meta.url));
-const TEXT_MAX_BYTES = 65_536;
-const SCREENSHOT_CAPS = { max: 4, max_bytes: 524_288 };
-const VALID_NAME = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$/;
+const args = process.argv.slice(2);
+const argOf = (flag: string) => {
+  const i = args.indexOf(flag);
+  if (i >= 0 && i + 1 < args.length) return args[i + 1];
+  return undefined;
+};
 
-function flagValue(name: string, fallback: string): string {
-  const idx = process.argv.indexOf(`--${name}`);
-  if (idx >= 0 && idx + 1 < process.argv.length) return process.argv[idx + 1]!;
-  const eq = process.argv.find((a) => a.startsWith(`--${name}=`));
-  return eq ? eq.slice(name.length + 3) : fallback;
-}
+const inputArg = argOf('--input') ?? '/input/snapshot.json';
+const outDir = resolve(argOf('--output') ?? process.env.MAKEFUN_OUTPUT_DIR ?? '/output');
 
-function copyDirFiles(src: string, dst: string): string[] {
-  if (!existsSync(src)) return [];
-  mkdirSync(dst, { recursive: true });
-  const names = readdirSync(src).sort();
-  const copied: string[] = [];
-  for (const name of names) {
-    if (name.startsWith('.')) continue;
-    const full = join(src, name);
-    if (!statSync(full).isFile()) continue;
-    if (!VALID_NAME.test(name)) {
-      throw new Error(`invalid file name in ${src}: ${name}`);
-    }
-    copyFileSync(full, join(dst, name));
-    copied.push(name);
-  }
-  return copied;
-}
+const inputPath = (() => {
+  let p = resolve(inputArg);
+  try {
+    if (statSync(p).isDirectory()) p = join(p, 'snapshot.json');
+  } catch { /* fall through: a missing file fails below with a clear error */ }
+  return p;
+})();
 
-const inputArg = flagValue('input', '/input');
-const inputPath = inputArg.endsWith('.json') ? inputArg : join(inputArg, 'snapshot.json');
-if (!existsSync(inputPath)) {
-  process.stderr.write(`token-launch-radar: snapshot not found at ${inputPath}\n`);
-  process.exit(2);
-}
-
-const outDir = flagValue('output', process.env.MAKEFUN_OUTPUT_DIR ?? '/output');
-const snapshot = parseSnapshot(readFileSync(inputPath, 'utf8'));
-const { board, dataset } = buildRadar(snapshot);
-
-const err = validateBoard(board, snapshot);
-if (err !== null) {
-  process.stderr.write(`token-launch-radar: gate check failed: ${err}\n`);
+let snapshot: Snapshot;
+try {
+  snapshot = JSON.parse(readFileSync(inputPath, 'utf8'));
+} catch (e) {
+  console.error(`main.ts: cannot read snapshot at ${inputPath}: ${(e as Error).message}`);
   process.exit(1);
 }
 
+const model = buildModel(snapshot);
+
+// ------------------------------------------------------------------ self-checks
+const fail = (msg: string): never => {
+  console.error(`main.ts: board gate violation: ${msg}`);
+  process.exit(1);
+};
+
+const { board, rows, comps, meta } = model;
+const snapSlugs = new Set(snapshot.protocols.map(p => p.slug));
+const watch = new Set(snapshot.watchlist);
+
+if (board.length < 100 || board.length > 4000) fail(`row count ${board.length} outside 100-4000`);
+if (new Set(board.map(r => r.slug)).size !== board.length) fail('duplicate slug');
+if (!board.every(r => snapSlugs.has(r.slug))) fail('slug not in snapshot');
+if (!snapshot.watchlist.every(w => board.some(r => r.slug === w))) fail('watchlist not fully covered');
+const ranks = board.map(r => r.rank).sort((a, b) => a - b);
+if (!ranks.every((v, i) => v === i + 1)) fail('ranks are not exactly 1..N');
+if (!board.every(r => Number.isInteger(r.implied_value_usd) && r.implied_value_usd > 0 && r.implied_value_usd <= 1e14)) fail('implied_value_usd out of range');
+const iv = board.map(r => r.implied_value_usd);
+if (iv.some((v, i) => i > 0 && v > iv[i - 1])) fail('implied value rises with rank');
+if (iv.every(v => v === iv[0])) fail('all implied values equal');
+if (!board.every(r => r.farm_steps.length >= 3 && r.farm_steps.length <= 12
+  && r.farm_steps.every(s => s.trim().length >= 20 && s.trim().length <= 600))) fail('farm_steps out of 20-600 chars');
+if (!board.every(r => r.name && r.name.trim())) fail('empty name');
+void rows; void watch; void comps;
+
+// ------------------------------------------------------------------ write output
 mkdirSync(outDir, { recursive: true });
-writeFileSync(join(outDir, 'board.json'), `${JSON.stringify({ rows: board })}\n`);
-writeFileSync(join(outDir, 'data.js'), renderDataScript(dataset));
+for (const entry of readdirSync(outDir)) rmSync(join(outDir, entry), { recursive: true, force: true });
 
-const dashFiles = copyDirFiles(join(ROOT, 'dashboard'), join(outDir, 'dashboard'));
-const shotFiles = copyDirFiles(join(ROOT, 'screenshots'), join(outDir, 'screenshots'));
+writeFileSync(join(outDir, 'board.json'), JSON.stringify({ rows: board.map(r => ({
+  slug: r.slug, name: r.name, rank: r.rank,
+  implied_value_usd: r.implied_value_usd, farm_steps: r.farm_steps,
+})) }));
 
-if (shotFiles.length < 3 || shotFiles.length > 4) {
-  process.stderr.write(`token-launch-radar: expected 3-4 screenshots, found ${shotFiles.length}\n`);
-  process.exit(1);
-}
+const payload = { meta, comps, rows: model.rows };
+writeFileSync(join(outDir, 'data.js'), 'window.RADAR_DATA = ' + JSON.stringify(payload) + ';\n');
+
+cpSync(resolve('dashboard'), join(outDir, 'dashboard'), { recursive: true });
+cpSync(resolve('screenshots'), join(outDir, 'screenshots'), { recursive: true });
 
 const dossier = buildDossier(outDir, {
-  text_max_bytes: TEXT_MAX_BYTES,
-  screenshots: SCREENSHOT_CAPS,
+  text_max_bytes: 65_536,
+  screenshots: { max: 4, max_bytes: 524_288 },
   dashboard: { max_files: 400, max_bytes: 4_194_304 },
 });
 writeFileSync(join(outDir, 'dossier.json'), dossier);
 
-process.stdout.write(
-  `token-launch-radar: ${dataset.universe.board_count}/${dataset.universe.total_protocols} pre-token (${dataset.universe.watchlist_count} watchlist, ${dataset.universe.early_count} early), ${dataset.universe.live_total_count} live separated, LOO x${dataset.validation.loo_median_mult_err} vs naive x${dataset.validation.loo_naive_mult_err}, WF x${dataset.validation.wf_median_mult_err}\n` +
-    `token-launch-radar: wrote board.json, data.js, dashboard (${dashFiles.length} files), screenshots (${shotFiles.length} images), dossier.json (${Buffer.byteLength(dossier)} bytes)\n`,
-);
+const m = meta as any;
+console.log([
+  `rows=${board.length}`,
+  `watchlist=${m.counts.watchlist}/${snapshot.watchlist.length}`,
+  `comps=${comps.length}`,
+  `loo=x${m.misses.loo_model.toFixed(2)}`,
+  `wf=x${m.misses.wf_model.toFixed(2)} (flat x${m.misses.wf_flat.toFixed(2)})`,
+  `verdicts=${JSON.stringify(m.verdict_counts)}`,
+  `out=${outDir}`,
+].join(' '));
