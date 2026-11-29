@@ -43,7 +43,7 @@
     var p = new URLSearchParams(location.search);
     var sort = SORTS.indexOf(p.get('sort')) >= 0 ? p.get('sort') : 'rank';
     var st = {
-      view: p.get('view') === 'detail' ? 'detail' : 'board',
+      view: p.get('view') === 'detail' ? 'detail' : p.get('view') === 'evidence' ? 'evidence' : 'board',
       slug: p.get('slug') || '',
       verdict: p.get('verdict') || 'ALL',
       tier: p.get('tier') || 'ALL',
@@ -121,7 +121,7 @@
     return el('div', 'hdr',
       '<h1>Launch Radar <span class="dot">&middot;</span> DefiLlama snapshot ' + esc(M.as_of) +
       ' <span class="dot">&middot;</span> ' + counts.total + ' protocols <span class="dot">&middot;</span> one model file prices board.json and this page, refit below</h1>' +
-      '<div class="formula">implied value = TVL &times; fitted multiple (value if a token launches) &times; token odds (the peers&rsquo; record) &middot; every coefficient fitted on this snapshot and tested held-out</div>');
+      '<div class="formula">implied value (what the launch is worth if it happens) = TVL &times; fitted multiple, tested held-out &middot; the token odds &mdash; the peers&rsquo; record &mdash; price the chance and every farm verdict</div>');
   }
 
   function statCards(st, countsNow) {
@@ -152,8 +152,27 @@
       'Kept only if they lower the miss on both blind tests; the rest shown, not used.');
     card('Worth farming, $' + (st.ticket / 1000) + 'K ticket',
       countsNow.FARM + ' farm \u00b7 ' + countsNow.SELECTIVE + ' marginal \u00b7 ' + countsNow.SKIP + ' skip',
-      'Rows clearing $25 net and $10 an hour of active work at this ticket; toggle $25K to see ' + A.ticketAlt / 1000 + 'K-ticket verdicts.');
+      'Best net/hour $' + countsNow.bestNph.toFixed(1) + ' at this ticket; edge ' + A.activityEdge + '\u00d7 (points programs reward weekly users ~2-3\u00d7 passive).');
     return wrap;
+  }
+
+  function anchorsStrip() {
+    // 8 of the cleanest live comps by name, spread across TVL sizes
+    var sorted = comps.slice().sort(function (a, b) { return b.tvl - a.tvl; });
+    var idx = [0, Math.floor(sorted.length * 0.14), Math.floor(sorted.length * 0.3),
+      Math.floor(sorted.length * 0.45), Math.floor(sorted.length * 0.6),
+      Math.floor(sorted.length * 0.72), Math.floor(sorted.length * 0.85), sorted.length - 1];
+    var items = idx.map(function (i) {
+      var c = sorted[i];
+      return '<b>' + esc(c.name) + '</b> ' + fmtUsd(c.mcap) + ' / ' + fmtUsd(c.tvl)
+        + ' = <span class="mono">' + (c.mcap / c.tvl).toFixed(2) + '\u00d7</span>';
+    }).join(' &nbsp;&middot;&nbsp; ');
+    return el('div', 'strip',
+      '<h2>Live-token anchors (separated, never ranked)</h2>' +
+      items +
+      '<div class="small" style="margin-top:3px">the ' + counts.comps_clean +
+      ' clean comps these come from price the curve; the ' + counts.with_token +
+      ' token-recording protocols are never ranked</div>');
   }
 
   function accountingStrip() {
@@ -208,7 +227,7 @@
 
   function readingText() {
     var vk = M.value_kept.join(', ');
-    return 'Only <b>' + vk + '</b> survives both blind tests, so launch value is that curve alone; the other value terms are shown, not used \u2014 growth and age matter through the odds instead, which rise with years listed and the category\u2019s token record. The mirrored-growth control fails to lower either miss: honest tests reject noise. The ' + A.bootstrap.n + ' seeded bootstrap refits give each row a predictive P25\u2013P75 (' + fmtPct(M.range_honesty.inside / M.range_honesty.total) + ' of later-listed caps inside, nominal 50%). The odds are the peers\u2019 record, never a forecast: nothing on this page says a token will launch.';
+    return 'The board ranks by what the launch would be worth if it happens: implied value = TVL \u00d7 fitted multiple, never discounted by the odds \u2014 the odds are the peers\u2019 record and they price the chance and every farm verdict, never the ranking. Only <b>' + vk + '</b> survives both blind tests, so the multiple is that curve alone; the other value terms are shown, not used \u2014 growth and age matter through the odds instead, which rise with years listed and the category\u2019s token record. The mirrored-growth control fails to lower either miss: honest tests reject noise. The ' + A.bootstrap.n + ' seeded bootstrap refits give each row a predictive P25\u2013P75 of its launch value (' + fmtPct(M.range_honesty.inside / M.range_honesty.total) + ' of later-listed caps inside, nominal 50%). Nothing on this page says a token will launch.';
   }
 
   // ------------------------------------------------------------ filter bar
@@ -310,7 +329,7 @@
 
   var COLS = [
     ['rank', '#'], ['verdict', 'VERDICT'], ['proto', 'PROTOCOL'], ['tvl', 'TVL'],
-    ['age', 'NO-TOKEN FOR'], ['launch', 'IF IT LAUNCHES'], ['odds', 'TOKEN ODDS'],
+    ['age', 'NO-TOKEN FOR'], ['odds', 'TOKEN ODDS'],
     ['implied', 'IMPLIED VALUE'], ['net', 'NET/HOUR'], ['farm', 'FARM'],
   ];
 
@@ -332,7 +351,6 @@
         '<td class="l"><div class="pname">' + esc(r.name) + '</div><div class="pmeta">' + esc(r.category) + ' &middot; ' + chains + '</div></td>' +
         '<td class="num">' + fmtUsd(r.tvl) + '</td>' +
         '<td class="num">' + (r.age_days > 900 ? Math.round(r.age_days / 365.25 * 10) / 10 + 'y' : Math.round(r.age_days / 30) + 'mo') + '</td>' +
-        '<td class="num">' + fmtUsd(r.launch_value) + '</td>' +
         '<td class="num">' + fmtPct(r.token_odds) + '</td>' +
         '<td class="imp num">' + fmtUsd(r.implied) + '<div class="range">' + fmtUsd(r.p25) + ' &ndash; ' + fmtUsd(r.p75) + '</div></td>' +
         '<td class="num">' + '$' + e.nph.toFixed(1) + '<div class="range">$' + st.ticket / 1000 + 'K tk</div></td>' +
@@ -449,20 +467,19 @@
     model.appendChild(el('div', 'kv',
       kv('TVL (input)', fmtUsd(r.tvl)) +
       kv('fitted multiple at this TVL', multiple.toFixed(3) + '\u00d7') +
-      kv('launch value if a token launches', fmtUsd(r.launch_value)) +
-      kv('token odds (peers&rsquo; record)', fmtPct(r.token_odds)) +
-      kv('&nbsp;') + kv('&nbsp; years listed', oi.years.toFixed(1) + 'y') +
+      kv('implied value (what the launch is worth if it happens)', fmtUsd(r.implied), true) +
+      kv('bootstrap P25&ndash;P75 of the launch value', fmtUsd(r.p25) + ' &ndash; ' + fmtUsd(r.p75)) +
+      kv('token odds (peers&rsquo; record, never a forecast)', fmtPct(r.token_odds)) +
+      kv('&nbsp; years listed', oi.years.toFixed(1) + 'y') +
       kv('&nbsp; ln TVL (odds input)', oi.ln_tvl.toFixed(1)) +
       kv('&nbsp; 7d growth (tanh)', oi.growth.toFixed(2)) +
       kv('&nbsp; category token share', fmtPct(oi.catshare)) +
-      kv('implied value', fmtUsd(r.implied), true) +
-      kv('bootstrap P25&ndash;P75', fmtUsd(r.p25) + ' &ndash; ' + fmtUsd(r.p75)) +
       kv('curve: ln mcap = a + b &middot; ln tvl', c.intercept.toFixed(2) + ' + ' + fmtSlope(c.slope) + ' &middot; x')));
     model.appendChild(el('div', 'note',
       'The same file prices board.json and this page: the in-browser refit over the ' + REFIT.n +
       ' comps returns intercept ' + REFIT.intercept.toFixed(2) + ' vs ' + c.intercept.toFixed(2) +
       ' and slope ' + fmtSlope(REFIT.slope) + ' vs ' + fmtSlope(c.slope) + '. The P25&ndash;P75 comes from ' +
-      A.bootstrap.n + ' seeded bootstrap refits that resample comps and residuals; the odds are the peers&rsquo; record, never a forecast.'));
+      A.bootstrap.n + ' seeded bootstrap refits that resample comps and residuals; the odds price the farm EV exactly once.'));
     grid.appendChild(model);
 
     var econCard = el('div', 'panel');
@@ -533,11 +550,36 @@
       app.appendChild(detailView(st));
       return;
     }
-    var countsNow = { FARM: 0, SELECTIVE: 0, SKIP: 0 };
-    rows.forEach(function (r) { countsNow[econ(r, st).verdict] += 1; });
+    if (st.view === 'evidence') {
+      // validation view: the OUT-OF-SAMPLE EVIDENCE panel leads the fold,
+      // with the full board below it
+      var countsEv = { FARM: 0, SELECTIVE: 0, SKIP: 0, bestNph: 0 };
+      rows.forEach(function (r) {
+        var e = econ(r, st);
+        countsEv[e.verdict] += 1;
+        if (e.nph > countsEv.bestNph) countsEv.bestNph = e.nph;
+      });
+      var listEv = sortRows(filteredRows(st), st);
+      app.appendChild(header());
+      app.appendChild(evidencePanel());
+      app.appendChild(statCards(st, countsEv));
+      app.appendChild(anchorsStrip());
+      app.appendChild(accountingStrip());
+      app.appendChild(filterBar(st, countsEv));
+      app.appendChild(boardTable(st, listEv));
+      app.appendChild(footer(st, listEv));
+      return;
+    }
+    var countsNow = { FARM: 0, SELECTIVE: 0, SKIP: 0, bestNph: 0 };
+    rows.forEach(function (r) {
+      var e = econ(r, st);
+      countsNow[e.verdict] += 1;
+      if (e.nph > countsNow.bestNph) countsNow.bestNph = e.nph;
+    });
     var list = sortRows(filteredRows(st), st);
     app.appendChild(header());
     app.appendChild(statCards(st, countsNow));
+    app.appendChild(anchorsStrip());
     app.appendChild(accountingStrip());
     app.appendChild(evidencePanel());
     app.appendChild(filterBar(st, countsNow));

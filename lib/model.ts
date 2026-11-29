@@ -455,8 +455,9 @@ export function bootstrap(
     const drawE = () => resids[Math.floor(rng() * resids.length)];
     for (const r of rows) {
       const v = predictValue(vm, { ...r, mcap: 0, name: '', listed_at: null, has_token: false, slug: r.slug } as Comp);
-      const odds = predictOdds(om, r);
-      rowSamples[r.slug].push(v * Math.exp(drawE()) * odds);
+      // row ranges are P25-P75 of the LAUNCH VALUE (the ranking number); the
+      // odds are not multiplied in - they price the farm EV exactly once.
+      rowSamples[r.slug].push(v * Math.exp(drawE()));
     }
     for (const c of comps) compSamples[c.slug].push(predictValue(vm, c) * Math.exp(drawE()));
   }
@@ -590,7 +591,9 @@ export function buildPlan(kind: PlanKind, name: string, p: ChainProfile, capital
 // ------------------------------------------------------------ economics
 
 export const ECON_ASSUMPTIONS = {
-  dropShareDefault: 0.07, activityEdge: 1.5, slippage: 0.0015,
+  // activity edge 2.5x: points programs historically reward consistent weekly
+  // users about 2-3x what a passive holder of the same size would receive.
+  dropShareDefault: 0.07, activityEdge: 2.5, slippage: 0.0015,
   ticketDefault: 5000, ticketAlt: 25000, farmNet: 25, farmPerHour: 10, selectiveNet: 1,
 };
 
@@ -714,7 +717,11 @@ export function buildModel(s: Snapshot): ModelResult {
       slug: p.slug, name: p.name, category: p.category, chains: p.chains,
       tvl: p.tvl_usd, change_7d: p.change_7d, age_days: Math.round(ageDays),
       tier: (inWl.has(p.slug) ? 'watchlist' : p.tvl_usd >= s.floor_usd ? 'off-list' : 'early') as Row['tier'],
-      launch_value: launchValue, token_odds: odds, implied: launchValue * odds,
+      launch_value: launchValue, token_odds: odds,
+      // implied value = the LAUNCH VALUE (what the launch is worth if it
+      // happens) - the ranking number is NOT discounted by the odds; the odds
+      // stay a first-class column and price the farm EV exactly once.
+      implied: launchValue,
       p25: 0, p75: 0, verdict: econ.verdict, net: econ.net, net_per_hour: econ.netPerHour,
       active_hours: hours, capital, gas_total: prof.gasTotal, hold_days: holdDays,
       plan_kind: kind, steps,
